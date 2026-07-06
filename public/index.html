@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WebMCP x ADK Seat Reservation</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script src="https://cdn.jsdelivr.net/npm/@mcp-b/global"></script>
+    <script src="./config.js"></script>
+    <script type="module" src="./script.js"></script>
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">WebMCP x ADK</p>
+        <h1>座席予約ボード</h1>
+      </div>
+      <nav class="header-links" aria-label="ページ">
+        <a href="./debug.html">Debug</a>
+      </nav>
+    </header>
+
+    <main class="layout">
+      <section class="panel seat-panel">
+        <div class="panel-heading">
+          <div>
+            <h2>空席</h2>
+            <p id="status" class="status">設定を読み込んでいます。</p>
+          </div>
+          <button id="refreshSeats" type="button">更新</button>
+        </div>
+        <div id="seatGrid" class="seat-grid" aria-live="polite"></div>
+      </section>
+
+      <section class="panel">
+        <h2>予約</h2>
+        <form id="reservationForm" class="form">
+          <label>
+            席 ID
+            <input id="seatId" name="seatId" autocomplete="off" required />
+          </label>
+          <label>
+            表示名
+            <input id="displayName" name="displayName" autocomplete="name" required />
+          </label>
+          <label>
+            メモ
+            <input id="note" name="note" placeholder="前方、静かな席など" />
+          </label>
+          <button type="submit">この席を予約</button>
+        </form>
+        <pre id="result" class="result" aria-live="polite"></pre>
+      </section>
+
+      <section class="panel">
+        <div class="panel-heading">
+          <h2>予約済み</h2>
+          <button id="refreshReservations" type="button">更新</button>
+        </div>
+        <ul id="reservationList" class="reservation-list"></ul>
+      </section>
+    </main>
+  </body>
+</html>

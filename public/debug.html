@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Debug - WebMCP x ADK Seat Reservation</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script src="https://cdn.jsdelivr.net/npm/@mcp-b/global"></script>
+    <script src="./config.js"></script>
+    <script type="module" src="./debug.js"></script>
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">Debug</p>
+        <h1>接続チェック</h1>
+      </div>
+      <nav class="header-links" aria-label="ページ">
+        <a href="./index.html">App</a>
+      </nav>
+    </header>
+
+    <main class="debug-grid">
+      <section class="panel">
+        <h2>設定</h2>
+        <ul id="configChecks" class="check-list"></ul>
+      </section>
+      <section class="panel">
+        <h2>API</h2>
+        <button id="runApiChecks" type="button">API チェック</button>
+        <ul id="apiChecks" class="check-list"></ul>
+      </section>
+      <section class="panel">
+        <h2>WebMCP</h2>
+        <button id="runWebMcpChecks" type="button">WebMCP チェック</button>
+        <ul id="webMcpChecks" class="check-list"></ul>
+      </section>
+    </main>
+  </body>
+</html>
