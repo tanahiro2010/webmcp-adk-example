@@ -51,6 +51,9 @@ WEB_URL="${WEB_URL:-http://localhost:5173}"
   printf "WEB_URL=%s\n" "$WEB_URL"
   printf "WEBMCP_RELAY_COMMAND=bunx\n"
   printf "WEBMCP_RELAY_ARGS=@mcp-b/webmcp-local-relay --url %s\n" "$WEB_URL"
+  printf "SEAT_FINDER_A2A_URL=http://localhost:8101\n"
+  printf "RESERVATION_A2A_URL=http://localhost:8102\n"
+  printf "EXPLANATION_A2A_URL=http://localhost:8103\n"
 } > .env
 
 {

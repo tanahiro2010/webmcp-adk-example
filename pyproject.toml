@@ -4,9 +4,12 @@ version = "1.0.0"
 description = "Completed WebMCP x Google ADK multi-agent seat reservation hands-on example"
 requires-python = ">=3.11"
 dependencies = [
-  "google-adk>=2.3.0",
+  "google-adk[a2a]>=2.3.0",
+  "a2a-sdk[http-server]>=0.3.0",
+  "fastapi>=0.115.0",
   "mcp>=1.9.0",
-  "python-dotenv>=1.0.1"
+  "python-dotenv>=1.0.1",
+  "uvicorn>=0.30.0"
 ]
 
 [tool.uv]

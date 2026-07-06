@@ -33,6 +33,9 @@ if "%WEB_URL%"=="" set WEB_URL=http://localhost:5173
   echo WEB_URL=%WEB_URL%
   echo WEBMCP_RELAY_COMMAND=bunx
   echo WEBMCP_RELAY_ARGS=@mcp-b/webmcp-local-relay --url %WEB_URL%
+  echo SEAT_FINDER_A2A_URL=http://localhost:8101
+  echo RESERVATION_A2A_URL=http://localhost:8102
+  echo EXPLANATION_A2A_URL=http://localhost:8103
 ) > .env
 
 (

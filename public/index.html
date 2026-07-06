@@ -34,7 +34,14 @@
 
       <section class="panel">
         <h2>予約</h2>
-        <form id="reservationForm" class="form">
+        <form
+          id="reservationForm"
+          class="form"
+          method="post"
+          toolname="reserve_seat"
+          tooldescription="Reserve exactly one seat for the configured connpass ID."
+          toolautosubmit
+        >
           <label>
             席 ID
             <input id="seatId" name="seatId" autocomplete="off" required />

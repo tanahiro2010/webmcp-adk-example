@@ -8,7 +8,6 @@ const state = {
 
 const webMcpRegistrationState = {
   imperative: false,
-  declarative: false,
 };
 
 function stripTrailingSlash(value) {
@@ -184,18 +183,6 @@ export function registerTool(definition, handler) {
   return null;
 }
 
-export function registerAction(definition, handler) {
-  const context = modelContext();
-  if (!context) return null;
-  if (typeof context.registerAction === "function") {
-    return context.registerAction(definition, handler);
-  }
-  if (typeof context.actions?.register === "function") {
-    return context.actions.register(definition, handler);
-  }
-  return null;
-}
-
 export function webMcpStatus() {
   const context = modelContext();
   return {
@@ -203,7 +190,6 @@ export function webMcpStatus() {
     hasRegisterTool: Boolean(
       context?.registerTool ?? context?.tools?.register ?? context?.addTool,
     ),
-    hasRegisterAction: Boolean(context?.registerAction ?? context?.actions?.register),
   };
 }
 
@@ -272,53 +258,6 @@ export function registerImperativeWebMcpTools() {
   return { registered: true, reason: "registered" };
 }
 
-export function registerDeclarativeWebMcpReservation() {
-  const status = webMcpStatus();
-  if (!status.available) {
-    return { registered: false, reason: "document.modelContext is not available" };
-  }
-  if (webMcpRegistrationState.declarative) {
-    return { registered: true, reason: "already registered" };
-  }
-  if (!status.hasRegisterAction) {
-    return { registered: false, reason: "action registration API is not available" };
-  }
-
-  registerAction(
-    {
-      name: "reserve_seat",
-      title: "Reserve one seat",
-      description: "Reserve exactly one seat for the configured connpass ID.",
-      inputSchema: {
-        type: "object",
-        required: ["seatId"],
-        properties: {
-          seatId: { type: "string" },
-          displayName: { type: "string" },
-          note: { type: "string" },
-        },
-      },
-      form: {
-        selector: "#reservationForm",
-        fields: {
-          seatId: "#seatId",
-          displayName: "#displayName",
-          note: "#note",
-        },
-      },
-    },
-    async ({ seatId, displayName, note } = {}) =>
-      reserveSeat({
-        seatId,
-        displayName: displayName || config.connpassId,
-        note,
-      }),
-  );
-
-  webMcpRegistrationState.declarative = true;
-  return { registered: true, reason: "registered" };
-}
-
 async function handleReservationSubmit(event) {
   event.preventDefault();
   const form = event.currentTarget;
@@ -357,7 +296,6 @@ async function boot() {
   reservationForm.addEventListener("submit", handleReservationSubmit);
 
   registerImperativeWebMcpTools();
-  registerDeclarativeWebMcpReservation();
 
   try {
     await Promise.all([loadSeats(), loadReservations()]);

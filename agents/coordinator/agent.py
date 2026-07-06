@@ -1,202 +1,192 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from google.adk import Context, Workflow
 from google.adk.workflow import node
 
+from agents._common import to_a2a_app
+from agents.coordinator.specialists import (
+    explanation_remote,
+    reservation_remote,
+    seat_finder_remote,
+)
 from agents.preference_parser.agent import preference_parser_agent
-from agents.reservation.agent import reservation_agent
-from agents.seat_ranker.agent import seat_ranker_agent
-from agents.seat_finder.agent import seat_finder_agent
-from agents.shared.instructions import FINAL_RESPONSE_EXPECTATIONS
+from agents.shared.models import RankedSeat, SeatCandidates, SeatPreference, TriedSeat
+from agents.shared.preference import normalize_preference
+from agents.shared.reservation import (
+    build_failure_result,
+    build_success_result,
+    is_reserved_conflict,
+)
+from agents.shared.scoring import coerce_seat_candidates, rank_seat_candidates
 from agents.shared.settings import MAX_RANKED_SEATS, MAX_RESERVATION_RETRIES
+from agents.shared.utils import text
+
+STATE_PREFERENCE = "seat_preference"
+STATE_CANDIDATES = "seat_candidates"
+STATE_RANKED_SEATS = "ranked_seats"
+STATE_TRIED_SEATS = "tried_seats"
 
 
-def _text_from_output(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        return str(value)
-
-    parts = getattr(value, "parts", None)
-    if parts:
-        return "\n".join(
-            part.text for part in parts if getattr(part, "text", None)
-        ).strip()
-
-    return str(value)
-
-
-def _extract_seat_ids(text: str) -> list[str]:
-    seen: set[str] = set()
-    seat_ids: list[str] = []
-    for match in re.finditer(r"\b[A-Z][0-9]{1,3}\b|\bseat[-_][A-Za-z0-9-]+\b", text):
-        seat_id = match.group(0)
-        if seat_id not in seen:
-            seen.add(seat_id)
-            seat_ids.append(seat_id)
-    return seat_ids
+def build_finder_input(request_text: str, preference: SeatPreference) -> str:
+    return "\n\n".join(
+        [
+            "Find available seats for this participant.",
+            "Use the browser WebMCP tools to inspect the live reservation page.",
+            "Return seat IDs, labels, tags, availability, and a short reason.",
+            "Do not reserve a seat.",
+            "",
+            "Original request:",
+            request_text,
+            "Parsed preference:",
+            preference.model_dump_json(indent=2),
+        ]
+    )
 
 
-def _extract_ranked_seat_ids(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, dict):
-        ranked = value.get("rankedSeats") or value.get("ranked_seats") or []
-        return [item["seatId"] for item in ranked if isinstance(item, dict) and item.get("seatId")]
+def build_explanation_input(
+    preference: SeatPreference,
+    candidates: SeatCandidates,
+    ranked_seats: list[RankedSeat],
+) -> str:
+    return "\n\n".join(
+        [
+            "The Python workflow has already ranked these seats. Do not reorder them.",
+            "Write a short explanation of the ranking for the final response.",
+            "Preference:",
+            preference.model_dump_json(indent=2),
+            "Candidates:",
+            candidates.model_dump_json(indent=2),
+            "Code ranking:",
+            "\n".join(f"{item.seatId}: score={item.score}; {item.reason}" for item in ranked_seats),
+        ]
+    )
 
-    ranked = getattr(value, "rankedSeats", None)
-    if ranked:
-        return [item.seatId for item in ranked if getattr(item, "seatId", None)]
 
-    return _extract_seat_ids(_text_from_output(value))
+def build_reservation_input(seat_id: str, preference: SeatPreference, ranked_seat: RankedSeat) -> str:
+    return "\n".join(
+        [
+            "Reserve exactly one seat through reserve_seat.",
+            f"seatId={seat_id}",
+            f"score={ranked_seat.score}",
+            f"reason={ranked_seat.reason}",
+            f"preferred_tags={', '.join(preference.preferred_tags)}",
+            "Attempt this seat once and return the tool result.",
+        ]
+    )
 
 
-def _is_reserved_conflict(text: str) -> bool:
-    normalized = text.lower()
-    return "seat_already_reserved" in normalized or "already reserved" in normalized
-
-
-@node(rerun_on_resume=True)
-async def reserve_best_matching_seat(ctx: Context, user_request: Any) -> str:
-    request_text = _text_from_output(user_request) or _text_from_output(ctx.user_content)
-    tried: list[dict[str, str]] = []
-
-    preference_output = await ctx.run_node(
+async def parse_preferences(ctx: Context, request_text: str) -> SeatPreference:
+    parser_output = await ctx.run_node(
         preference_parser_agent,
         node_input=request_text,
         run_id="parse-preferences",
         use_sub_branch=True,
     )
-    preference_text = _text_from_output(preference_output)
+    preference = normalize_preference(parser_output, original_request=request_text)
+    ctx.state[STATE_PREFERENCE] = preference.model_dump()
+    return preference
 
+
+async def find_candidates(
+    ctx: Context,
+    request_text: str,
+    preference: SeatPreference,
+) -> SeatCandidates:
     finder_output = await ctx.run_node(
-        seat_finder_agent,
-        node_input="\n".join(
-            [
-                "Find available seats for this parsed preference.",
-                "",
-                "Original request:",
-                request_text,
-                "",
-                "Parsed preference:",
-                preference_text,
-            ]
-        ),
+        seat_finder_remote,
+        node_input=build_finder_input(request_text, preference),
         run_id="find-seats",
         use_sub_branch=True,
     )
-    finder_text = _text_from_output(finder_output)
-    candidate_ids = _extract_seat_ids(finder_text)
+    candidates = coerce_seat_candidates(finder_output)
+    ctx.state[STATE_CANDIDATES] = candidates.model_dump()
+    return candidates
 
-    if not candidate_ids:
+
+async def rank_candidates(
+    ctx: Context,
+    preference: SeatPreference,
+    candidates: SeatCandidates,
+) -> list[RankedSeat]:
+    ranked_seats = rank_seat_candidates(preference, candidates, limit=MAX_RANKED_SEATS)
+    ctx.state[STATE_RANKED_SEATS] = [item.model_dump() for item in ranked_seats]
+
+    if ranked_seats:
+        await ctx.run_node(
+            explanation_remote,
+            node_input=build_explanation_input(preference, candidates, ranked_seats),
+            run_id="explain-ranking",
+            use_sub_branch=True,
+        )
+    return ranked_seats
+
+
+async def reserve_ranked_candidates(
+    ctx: Context,
+    preference: SeatPreference,
+    ranked_seats: list[RankedSeat],
+) -> str:
+    tried_seats: list[TriedSeat] = []
+    max_attempts = 1 + MAX_RESERVATION_RETRIES
+
+    for ranked_seat in ranked_seats[:max_attempts]:
+        reservation_output = await ctx.run_node(
+            reservation_remote,
+            node_input=build_reservation_input(ranked_seat.seatId, preference, ranked_seat),
+            run_id=f"reserve-{ranked_seat.seatId}",
+            use_sub_branch=True,
+        )
+        tried = TriedSeat(
+            seatId=ranked_seat.seatId,
+            reason=ranked_seat.reason,
+            result=text(reservation_output),
+        )
+        tried_seats.append(tried)
+        ctx.state[STATE_TRIED_SEATS] = [item.model_dump() for item in tried_seats]
+
+        if not is_reserved_conflict(reservation_output):
+            result = build_success_result(
+                seat_id=ranked_seat.seatId,
+                preference=preference,
+                ranked_seat=ranked_seat,
+                tried_seats=tried_seats,
+                reservation_output=reservation_output,
+            )
+            return result.message
+
+    result = build_failure_result(
+        preference=preference,
+        ranked_seats=ranked_seats,
+        tried_seats=tried_seats,
+    )
+    return result.message
+
+
+@node(rerun_on_resume=True)
+async def reserve_best_matching_seat(ctx: Context, user_request: Any) -> str:
+    request_text = text(user_request) or text(ctx.user_content)
+    preference = await parse_preferences(ctx, request_text)
+    candidates = await find_candidates(ctx, request_text, preference)
+
+    if not candidates.candidates:
         return "\n".join(
             [
                 "条件に合う候補席を特定できませんでした。",
                 "",
-                "finder の結果:",
-                finder_text or "(empty)",
-                "",
-                "解析した希望:",
-                preference_text or "(empty)",
+                f"希望タグ: {', '.join(preference.preferred_tags) or 'なし'}",
+                f"避けたいタグ: {', '.join(preference.avoided_tags) or 'なし'}",
                 "",
                 "front / aisle / quiet / pair などの条件を少し緩めて、もう一度依頼してください。",
             ]
         )
 
-    ranker_output = await ctx.run_node(
-        seat_ranker_agent,
-        node_input="\n".join(
-            [
-                "Rank these seat candidates.",
-                "",
-                "Original request:",
-                request_text,
-                "",
-                "Parsed preference:",
-                preference_text,
-                "",
-                "Finder output:",
-                finder_text,
-                "",
-                "Candidate IDs:",
-                ", ".join(candidate_ids),
-            ]
-        ),
-        run_id="rank-seats",
-        use_sub_branch=True,
-    )
-    ranker_text = _text_from_output(ranker_output)
-    ranked_ids = _extract_ranked_seat_ids(ranker_output)[:MAX_RANKED_SEATS]
-    if not ranked_ids:
-        ranked_ids = candidate_ids[:MAX_RANKED_SEATS]
+    ranked_seats = await rank_candidates(ctx, preference, candidates)
+    if not ranked_seats:
+        return "候補席は見つかりましたが、ランキングを作成できませんでした。条件を少し変えてもう一度依頼してください。"
 
-    max_attempts = 1 + MAX_RESERVATION_RETRIES
-    for seat_id in ranked_ids[:max_attempts]:
-        reservation_input = (
-            f"Reserve exactly one seat. seatId={seat_id}\n"
-            f"Participant request: {request_text}\n"
-            f"Parsed preference: {preference_text}\n"
-            f"Ranking result: {ranker_text}\n"
-            "Attempt this seat once and return the tool result."
-        )
-        reservation_output = await ctx.run_node(
-            reservation_agent,
-            node_input=reservation_input,
-            run_id=f"reserve-{seat_id}",
-            use_sub_branch=True,
-        )
-        reservation_text = _text_from_output(reservation_output)
-        tried.append({"seatId": seat_id, "result": reservation_text})
-
-        if not _is_reserved_conflict(reservation_text):
-            return "\n".join(
-                [
-                    "予約ワークフローが完了しました。",
-                    "",
-                    f"予約した席 ID: {seat_id}",
-                    "解析した希望:",
-                    preference_text,
-                    "",
-                    "選定理由:",
-                    ranker_text or finder_text,
-                    "",
-                    "予約結果:",
-                    reservation_text,
-                    "",
-                    "予約者 connpass ID は予約サイトの設定値が使われています。",
-                    "運営 BOARD_URL の予約閲覧ページで、自分の connpass ID が表示されることを確認してください。",
-                    "",
-                    FINAL_RESPONSE_EXPECTATIONS,
-                ]
-            )
-
-    tried_lines = "\n".join(
-        f"- {item['seatId']}: {item['result']}" for item in tried
-    )
-    return "\n".join(
-        [
-            "候補席を試しましたが、予約を完了できませんでした。",
-            "",
-            "試した候補:",
-            tried_lines,
-            "",
-            "解析した希望:",
-            preference_text,
-            "",
-            "ランキング結果:",
-            ranker_text,
-            "",
-            "finder の候補理由:",
-            finder_text,
-            "",
-            "front / aisle / quiet / pair などの条件を緩めて、もう一度依頼してください。",
-        ]
-    )
+    return await reserve_ranked_candidates(ctx, preference, ranked_seats)
 
 
 root_agent = Workflow(
@@ -206,3 +196,5 @@ root_agent = Workflow(
         ("START", reserve_best_matching_seat),
     ],
 )
+
+app = to_a2a_app(root_agent, default_port=8100)
